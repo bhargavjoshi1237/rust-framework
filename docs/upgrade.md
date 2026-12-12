@@ -31,7 +31,7 @@ Keys that earlier versions stored are in uppercase, and a `Ulid` is now bound in
 
 ### Behavioral changes and optional cleanups
 
-- **Remembered users sign in again once.** Remember cookies now carry their own expiry, so the session guard can enforce `remember_for` even when a cookie is replayed past its `Max-Age`. Cookies written by earlier versions don't have it, so they no longer log users in, and the guard removes them on the next request. Users who were remembered before the upgrade need to log in again once.
+- **Remember me.** Laravel now checks the expiration date in each "remember me" cookie. Cookies from earlier versions have no expiration date in their contents, so users who selected "remember me" will need to sign in again when their sessions expire.
 
 ---
 

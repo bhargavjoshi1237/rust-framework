@@ -730,12 +730,12 @@ async fn remember_cookies_log_users_in_until_they_log_out() {
     let remembered = app.get("/dashboard").cookie("remember_web", &remember).await;
     remembered.assert_ok().assert_see("Hello, taylor@example.com");
 
-    // The session alone keeps the user logged in, so a malformed remember cookie is ignored...
     app.get("/dashboard")
         .with_cookies_from(&remembered)
         .cookie("remember_web", "{}")
         .await
-        .assert_ok();
+        .assert_ok()
+        .assert_cookie_expired("remember_web");
 
     let logged_out = app.post("/logout").cookie("remember_web", &remember).await;
     logged_out.assert_redirect_to("/").assert_cookie_expired("remember_web");
@@ -768,12 +768,11 @@ async fn users_are_guests_once_their_session_and_remember_cookies_expire() {
 }
 
 #[tokio::test]
-async fn remember_cookies_the_guard_cannot_read_are_forgotten() {
+async fn remember_cookies_without_an_expiry_are_forgotten() {
     let (app, _) = with_taylor().await;
     let remembered = log_in(&app, "secret-password", true).await;
     let mut value: serde_json::Value =
         serde_json::from_str(&remembered.cookie("remember_web").expect("a remember cookie")).unwrap();
-    // A cookie from before remember cookies carried their expiry...
     value.as_object_mut().unwrap().remove("expires");
     let unreadable = value.to_string();
 
@@ -790,6 +789,19 @@ async fn remember_cookies_the_guard_cannot_read_are_forgotten() {
         .await
         .assert_redirect_to("/")
         .assert_cookie_expired("remember_web");
+
+    let login = app
+        .post("/login")
+        .cookie("remember_web", &unreadable)
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password", "remember": true }))
+        .await;
+    let replacement = login.cookie("remember_web").expect("a new remember cookie");
+
+    app.get("/dashboard")
+        .cookie("remember_web", &replacement)
+        .await
+        .assert_ok()
+        .assert_see("Hello, taylor@example.com");
 }
 
 #[tokio::test]
