@@ -1039,6 +1039,12 @@ DB_WRITE_URL=postgres://app:secret@writer.db.internal/app
 DB_READ_HOSTS=reader-1.db.internal,reader-2.db.internal
 ```
 
+On PostgreSQL, the writer may sometimes reach a read-only standby, such as when its host name resolves to every server in a cluster or its endpoint lists several hosts. Add `target_session_attrs=read-write` to the writer's URL (or call `.target_session_attrs(TargetSessionAttrs::ReadWrite)` on `PostgresOptions`), and each new connection checks that the server accepts writes. Laravel skips a read-only host just like an unreachable one and tries the next. Since host-only replicas take `DATABASE_URL`'s options, add it to `DB_WRITE_URL` rather than `DATABASE_URL`:
+
+```ini
+DB_WRITE_URL=postgres://app:secret@db.internal/app?target_session_attrs=read-write
+```
+
 Every URL on a connection must use the same database driver, so you can't pair a PostgreSQL writer with MySQL replicas. Tests that refresh the database still create their databases from `DATABASE_URL`.
 
 These variables configure the default connection. To give another connection replicas, or to configure them in code, give the connection a `read` endpoint, and optionally a `write` endpoint, in `src/config/database.rs`:

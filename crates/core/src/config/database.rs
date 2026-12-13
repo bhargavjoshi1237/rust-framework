@@ -646,6 +646,38 @@ impl FromStr for SslMode {
     }
 }
 
+/// PostgreSQL `target_session_attrs` setting: which sessions a new connection accepts.
+///
+/// A connection that doesn't match fails like an unreachable host, so an endpoint with several
+/// hosts tries the next one.
+#[cfg(feature = "database-postgres")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TargetSessionAttrs {
+    /// Accept any session.
+    #[default]
+    Any,
+    /// Accept only a session that allows writes, skipping read-only hosts such as a standby.
+    ReadWrite,
+    /// Accept only a read-only session.
+    ReadOnly,
+}
+
+#[cfg(feature = "database-postgres")]
+impl FromStr for TargetSessionAttrs {
+    type Err = crate::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "any" => Ok(Self::Any),
+            "read-write" => Ok(Self::ReadWrite),
+            "read-only" => Ok(Self::ReadOnly),
+            _ => Err(crate::error::fail(format!(
+                "unknown value {value:?} for `target_session_attrs`"
+            ))),
+        }
+    }
+}
+
 /// Connection options for PostgreSQL.
 ///
 /// The `Debug` output redacts the password.
@@ -680,6 +712,8 @@ pub struct PostgresOptions {
     /// Maximum prepared statements cached per physical connection. Defaults to `100`.
     /// Set to `0` for transaction-mode poolers that don't support named prepared statements.
     pub statement_cache_capacity: usize,
+    /// Which sessions a new connection accepts. Defaults to [`TargetSessionAttrs::Any`].
+    pub target_session_attrs: TargetSessionAttrs,
 }
 
 #[cfg(feature = "database-postgres")]
@@ -708,6 +742,7 @@ impl PostgresOptions {
             application_name: None,
             options: None,
             statement_cache_capacity: 100,
+            target_session_attrs: TargetSessionAttrs::Any,
         }
     }
 
@@ -786,6 +821,12 @@ impl PostgresOptions {
     #[must_use]
     pub const fn statement_cache_capacity(mut self, capacity: usize) -> Self {
         self.statement_cache_capacity = capacity;
+        self
+    }
+
+    #[must_use]
+    pub const fn target_session_attrs(mut self, attrs: TargetSessionAttrs) -> Self {
+        self.target_session_attrs = attrs;
         self
     }
 }

@@ -20,7 +20,7 @@ use tokio_postgres::{Client, NoTls, Row as NativeRow, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use uuid::Uuid;
 
-use crate::config::database::{PostgresOptions, SslMode};
+use crate::config::database::{PostgresOptions, SslMode, TargetSessionAttrs};
 use crate::db::Value;
 use crate::numeric::{Decimal, DecimalInternals as _};
 
@@ -102,6 +102,12 @@ impl PgConn {
         if let Some(pg_options) = &options.options {
             config.options(pg_options);
         }
+        // A session that doesn't match fails the connect, so the endpoint moves on to its next host.
+        config.target_session_attrs(match options.target_session_attrs {
+            TargetSessionAttrs::Any => tokio_postgres::config::TargetSessionAttrs::Any,
+            TargetSessionAttrs::ReadWrite => tokio_postgres::config::TargetSessionAttrs::ReadWrite,
+            TargetSessionAttrs::ReadOnly => tokio_postgres::config::TargetSessionAttrs::ReadOnly,
+        });
 
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {

@@ -338,6 +338,7 @@ pub(crate) fn parse_postgres_url(raw: &str) -> Result<PostgresOptions> {
                     .parse()
                     .map_err(|_| crate::error::fail(format!("invalid `statement_cache_capacity` value `{value}`")))?;
             }
+            "target_session_attrs" => options.target_session_attrs = value.parse()?,
             _ => {}
         }
     }
@@ -493,6 +494,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::config::database::TargetSessionAttrs;
 
     #[test]
     fn postgres_sslrootcert_system_uses_default_roots_with_verify_full() {
@@ -532,6 +534,35 @@ mod tests {
             parse_postgres_url("postgres://app@db/app?sslrootcert=system&sslrootcert=/etc/ssl/ca.pem").unwrap();
         assert_eq!(overridden.ssl_mode, SslMode::Prefer);
         assert_eq!(overridden.ssl_root_cert, Some(PathBuf::from("/etc/ssl/ca.pem")));
+    }
+
+    #[test]
+    fn postgres_target_session_attrs_parses_from_url_and_rejects_unknown_values() {
+        let default = parse_postgres_url("postgres://app@db/app").unwrap();
+        assert_eq!(default.target_session_attrs, TargetSessionAttrs::Any);
+
+        for (value, expected) in [
+            ("any", TargetSessionAttrs::Any),
+            ("read-write", TargetSessionAttrs::ReadWrite),
+            ("read-only", TargetSessionAttrs::ReadOnly),
+        ] {
+            let options = parse_postgres_url(&format!("postgres://app@db/app?target_session_attrs={value}")).unwrap();
+            assert_eq!(options.target_session_attrs, expected, "{value}");
+        }
+
+        let error = parse_postgres_url("postgres://app@db/app?target_session_attrs=primary").unwrap_err();
+        assert!(error.to_string().contains("target_session_attrs"), "{error}");
+    }
+
+    #[test]
+    fn postgres_host_overrides_keep_target_session_attrs() {
+        let source = Source::Url("postgres://app@primary/app?target_session_attrs=read-write".into());
+        let Ok(DriverOptions::Postgres(options)) = DriverOptions::resolve(&source, Path::new(""), Some("standby:5433"))
+        else {
+            panic!("expected PostgreSQL options");
+        };
+        assert_eq!(options.host, "standby");
+        assert_eq!(options.target_session_attrs, TargetSessionAttrs::ReadWrite);
     }
 }
 

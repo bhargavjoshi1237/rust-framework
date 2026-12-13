@@ -336,6 +336,41 @@ async fn postgres_replicas_and_writer_follow_the_environment() -> laravel::Resul
     replicas_and_writer_follow_the_environment(&url, "postgres", "SELECT current_database()::text").await
 }
 
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_read_write_endpoints_skip_read_only_hosts() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let primary = format!("{url}{separator}target_session_attrs=read-write");
+    // A session that starts read-only answers `SHOW transaction_read_only` the way a standby does.
+    let standby = format!("{primary}&options=-c%20default_transaction_read_only%3Don");
+
+    let error = manager()
+        .connect(ConnectionConfig::new(standby.clone()))?
+        .query("SELECT 1")
+        .select()
+        .await
+        .unwrap_err();
+    let shown = format!("{error} {error:?}");
+    assert!(shown.contains("does not allow writes"), "{shown}");
+
+    // The writer's hosts are tried in random order, so connect a few times.
+    for _ in 0..8 {
+        let write = Endpoint {
+            hosts: vec![Host::Url(standby.clone()), Host::Url(primary.clone())],
+        };
+        let connection = manager().connect(ConnectionConfig::new(url.clone()).write(write))?;
+        let read_only = connection
+            .query("SHOW transaction_read_only")
+            .use_write_connection()
+            .scalar::<String>()
+            .await?;
+        assert_eq!(read_only.as_deref(), Some("off"));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
