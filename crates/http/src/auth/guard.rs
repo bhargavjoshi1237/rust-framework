@@ -14,7 +14,9 @@ use super::events::{
     AttemptingLogin, CredentialsValidated, CurrentDeviceLoggedOut, LoggedIn, LoggedOut, LoginFailed, LoginThrottled,
     OtherDevicesLoggedOut, UserAuthenticated,
 };
-use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
+use super::{
+    Ability, Authenticatable, ErasedGuard, PASSWORD_CONFIRMED_AT, Provider, Registry, ResolveProvider, SESSION_KEY,
+};
 use crate::context::Internals;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
 use crate::crypt::{Encrypter, hmac};
@@ -693,6 +695,39 @@ impl<U: Authenticatable> Auth<U> {
         Ok(hash::check(password, &hash).await)
     }
 
+    /// Records that the logged-in user just entered their password, so
+    /// [`RequirePassword`](super::RequirePassword) lets them through for a while. Logging in again
+    /// forgets the confirmation.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// # async fn example<U: Authenticatable>(auth: Auth<U>, password: laravel::hash::Password) -> laravel::Result<()> {
+    /// auth.confirm_password(&password).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A guest gets the response that [`Authenticate`](super::Authenticate) gives one. When the
+    /// password isn't the user's, fails like a failed validation, with "The provided password is
+    /// incorrect." on the `password` field. Fails with a `500` when the request has no session
+    /// guard for `U`, as [`validate`](Self::validate) does.
+    pub async fn confirm_password(&self, password: &Password) -> Result<()> {
+        let state = self.stateful("confirm_password")?;
+        if self.user().await?.is_none() {
+            return Err(super::unauthenticated());
+        }
+        if !self.check_password(password).await? {
+            return Err(InvalidInput::new()
+                .with("password", "The provided password is incorrect.")
+                .into());
+        }
+
+        state.session.put(PASSWORD_CONFIRMED_AT, now());
+
+        Ok(())
+    }
+
     /// Hashes a new password for the logged-in user and stores it through the provider. Sessions
     /// and remember cookies on the user's other devices stop working, and the current session
     /// continues with a new ID. The `database` and `memory` session drivers also delete the
@@ -744,6 +779,7 @@ impl<U: Authenticatable> Auth<U> {
     async fn log_in(&self, user: &U, remember: bool) -> Result<()> {
         let state = self.stateful("login")?;
         self.start_session(state, user)?;
+        state.session.forget(PASSWORD_CONFIRMED_AT);
 
         if remember {
             let token = match user.remember_token().filter(|token| !token.is_empty()) {
@@ -1146,7 +1182,8 @@ fn password_hash<U: Authenticatable>(user: &U) -> &[u8] {
     user.auth_password().map_or("", |hash| hash.as_str()).as_bytes()
 }
 
-fn now() -> u64 {
+/// The current Unix time in seconds, which the application's clock can freeze or move.
+pub(super) fn now() -> u64 {
     crate::clock::system_now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

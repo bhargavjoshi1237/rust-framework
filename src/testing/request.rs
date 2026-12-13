@@ -392,6 +392,27 @@ impl TestRequest {
         self
     }
 
+    /// Send the request as though the user had just entered their password, so
+    /// [`RequirePassword`](crate::auth::RequirePassword) lets it through.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test<U: laravel::auth::Authenticatable>(app: laravel::Application, user: U) {
+    /// app.get("/settings/security").acting_as(&user).password_confirmed().await.assert_ok();
+    /// # }
+    /// ```
+    pub fn password_confirmed(self) -> Self {
+        let now = self
+            .application
+            .clock()
+            .now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        self.with_session(serde_json::json!({ crate::auth::PASSWORD_CONFIRMED_AT: now }))
+    }
+
     /// Send the request from a page of the application, in the `Referer` header as a browser
     /// does.
     ///

@@ -1,11 +1,13 @@
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use http::{Method, StatusCode};
+use jiff::ZonedDateTimeArithmetic;
 
-use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, RequestUser};
+use super::{Auth, AuthCache, Authenticatable, INTENDED, PASSWORD_CONFIRMED_AT, Registry, RequestGuard, RequestUser};
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next, Redirect, Request, Response};
 use crate::routing::url::route_to;
@@ -450,6 +452,87 @@ impl Middleware for RequireVerifiedEmail {
         remember_intended(&request);
 
         Ok(Response::new(Redirect::to(route_to(notice.handler, ())?)))
+    }
+}
+
+/// Middleware that asks the logged-in user for their password again before a sensitive page, such
+/// as the one that deletes their account, unless they entered it in the last three hours.
+///
+/// It sends a user who hasn't to the handler marked
+/// [`#[laravel::auth::page(confirm_password)]`](macro@super::page), whose form calls
+/// [`Auth::confirm_password`](super::Auth::confirm_password). For a `GET` request, the session
+/// remembers the page for [`Redirect::intended`]. A request that expects JSON, or any request in
+/// an application without a confirmation page, gets a `423` instead. A guest gets the response
+/// that [`Authenticate`] gives one.
+///
+/// ```no_run
+/// # use laravel::routing::Router;
+/// # async fn show() {}
+/// # async fn destroy() {}
+/// use laravel::auth::{Authenticate, RequirePassword};
+/// use laravel::time::ToSpan;
+///
+/// # fn routes(route: &mut Router) {
+/// route.get("/settings/security", show).middleware(Authenticate).middleware(RequirePassword::default());
+/// route
+///     .delete("/account", destroy)
+///     .middleware(Authenticate)
+///     .middleware(RequirePassword::within(15.minutes()));
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RequirePassword {
+    within: Duration,
+}
+
+impl Default for RequirePassword {
+    /// Lets through users who confirmed their password in the last three hours.
+    fn default() -> Self {
+        Self {
+            within: Duration::from_secs(3 * 60 * 60),
+        }
+    }
+}
+
+impl RequirePassword {
+    /// Lets through users who confirmed their password within `span`, such as `15.minutes()`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `span` is shorter than a second.
+    #[must_use]
+    pub fn within(span: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        let within = crate::clock::exact_duration(span);
+        assert!(
+            within.as_secs() > 0,
+            "the password confirmation must last at least a second"
+        );
+
+        Self { within }
+    }
+}
+
+impl Middleware for RequirePassword {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
+        let registry = registry(&request).await?;
+        if !registry.guard()?.authenticated(&request).await? {
+            return Err(unauthenticated());
+        }
+
+        let confirmed_at = request.session()?.get::<u64>(PASSWORD_CONFIRMED_AT);
+        if confirmed_at
+            .is_some_and(|confirmed_at| super::guard::now().saturating_sub(confirmed_at) < self.within.as_secs())
+        {
+            return Ok(next.run(request).await);
+        }
+
+        let Some(page) = registry.pages.confirm_password.filter(|_| !request.expects_json()) else {
+            return Err(crate::abort_with(423, "Password confirmation required."));
+        };
+
+        remember_intended(&request);
+
+        Ok(Response::new(Redirect::to(route_to(page.handler, ())?)))
     }
 }
 

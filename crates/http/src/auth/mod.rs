@@ -27,7 +27,9 @@ pub use self::guard::{AuthCache, RequestUser};
 use self::guard::{ErasedGuestUser, ErasedRequestUser};
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;
-pub use self::middleware::{Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail};
+pub use self::middleware::{
+    Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequirePassword, RequireVerifiedEmail,
+};
 pub(crate) use self::middleware::{GuestRejected, redirect_guest};
 #[doc(hidden)]
 pub use self::pages::Pages;
@@ -136,6 +138,8 @@ pub use laravel_rust_http_macros::policy;
 ///   who haven't verified their email. Without it, they get a `403`.
 /// - `#[laravel::auth::page(verify_email)]`: the handler that [`EmailVerification::send_link`]
 ///   links to, which verifies the email. Its route needs `{id}` and `{hash}` parameters.
+/// - `#[laravel::auth::page(confirm_password)]`: where [`RequirePassword`] sends users who haven't
+///   entered their password recently. Without it, they get a `423`.
 ///
 /// ```
 /// #[laravel::auth::page(login)]
@@ -685,6 +689,10 @@ impl fmt::Debug for Registry {
 
 /// The session key under which the session guard stores its logged-in user.
 pub(crate) const SESSION_KEY: &str = "_auth.web";
+
+/// The session key of the Unix time, in seconds, when the user last confirmed their password.
+#[doc(hidden)]
+pub const PASSWORD_CONFIRMED_AT: &str = "auth.password_confirmed_at";
 
 impl Registry {
     fn find<U: Authenticatable>(&self) -> Option<Arc<guard::Definition<U>>> {

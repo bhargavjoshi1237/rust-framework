@@ -15,6 +15,7 @@
 - [Protecting routes](#protecting-routes)
     - [Redirecting guests](#redirecting-guests)
     - [Pages for guests only](#pages-for-guests-only)
+    - [Confirming the password](#confirming-the-password)
 - [Logging out](#logging-out)
     - [Logging out the current device](#logging-out-the-current-device)
     - [Logging out other devices](#logging-out-other-devices)
@@ -129,6 +130,7 @@ The attribute doesn't change the handler, so you route it and link to it as usua
 | `#[laravel::auth::page(reset_password)]` | The form that sets a new password | The link in [password reset emails](passwords.md#sending-reset-links) |
 | `#[laravel::auth::page(verification_notice)]` | The page that asks the user to verify their email | [`RequireVerifiedEmail`](verification.md#requiring-a-verified-email), for users who haven't |
 | `#[laravel::auth::page(verify_email)]` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
+| `#[laravel::auth::page(confirm_password)]` | The form that asks for the password again | [`RequirePassword`](#confirming-the-password), for users who haven't entered it recently |
 
 <a name="logging-users-in"></a>
 ## Logging users in
@@ -400,6 +402,56 @@ route.middleware(RedirectIfAuthenticated).group(|route| {
     route.post("/login", auth::login);
 });
 ```
+
+<a name="confirming-the-password"></a>
+### Confirming the password
+
+Some pages are sensitive enough that a logged-in session isn't proof the owner is at the keyboard, like the page that deletes their account. The `RequirePassword` middleware asks the user to enter their password again before those pages, unless they did in the last three hours:
+
+```rust
+use laravel::auth::{Authenticate, RequirePassword};
+use laravel::http::middleware::Throttle;
+
+route.middleware(Authenticate).group(|route| {
+    route.get("/confirm-password", auth::show_confirm_password);
+    route.post("/confirm-password", auth::confirm_password).middleware(Throttle::per_minute(6));
+
+    route.middleware(RequirePassword::default()).group(|route| {
+        route.get("/settings/security", settings::security);
+        route.delete("/account", account::destroy);
+    });
+});
+```
+
+`RequirePassword` sends a user who hasn't confirmed their password to the page you mark with `#[laravel::auth::page(confirm_password)]`, and remembers where they were going. A request that expects JSON, or an application without that page, gets a `423`. The page's form posts the password to a handler that calls `confirm_password`:
+
+```rust
+use laravel::auth::Auth;
+use laravel::hash::Password;
+use laravel::prelude::*;
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct ConfirmPassword {
+    #[validate(required)]
+    password: Password,
+}
+
+#[laravel::auth::page(confirm_password)]
+pub async fn show_confirm_password() -> Page {
+    inertia::render("auth/ConfirmPassword", props! {})
+}
+
+pub async fn confirm_password(auth: Auth<User>, form: Valid<ConfirmPassword>) -> laravel::Result<Redirect> {
+    auth.confirm_password(&form.password).await?;
+
+    Ok(Redirect::intended(dashboard::show, ()))
+}
+```
+
+`confirm_password` checks the password and records the time in the session. When the password is wrong, the browser goes back to the form with "The provided password is incorrect." on the `password` field. The throttle on the `POST` route stops someone at an unlocked computer from guessing the password.
+
+To ask more often on a particular route, give it a shorter window, such as `RequirePassword::within(15.minutes())`. Logging in again forgets the confirmation.
 
 <a name="logging-out"></a>
 ## Logging out
@@ -677,7 +729,7 @@ async fn the_dashboard_greets_the_user(app: Application) -> laravel::Result<()> 
 }
 ```
 
-`acting_as` works on routes that a [request guard](#request-guards) protects too, without running the guard.
+`acting_as` works on routes that a [request guard](#request-guards) protects too, without running the guard. For a route behind [`RequirePassword`](#confirming-the-password), add `password_confirmed` as though the user had just entered their password: `app.get("/settings/security").acting_as(&user).password_confirmed().await`.
 
 To test logging in itself, create a user with a factory and post their credentials to your login route:
 

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use laravel::OrAbort;
 use laravel::auth::{
     self, Auth, Authenticatable, Authenticate, Authenticated, EmailVerification, MustVerifyEmail, Passwords,
-    RedirectIfAuthenticated, RememberToken, RequestGuard, RequireVerifiedEmail, ResetPasswordEmail, UserProvider,
-    VerificationEmail, events,
+    RedirectIfAuthenticated, RememberToken, RequestGuard, RequirePassword, RequireVerifiedEmail, ResetPasswordEmail,
+    UserProvider, VerificationEmail, events,
 };
 use laravel::axum::extract::FromRequestParts;
 use laravel::axum::http::request::Parts;
@@ -271,6 +271,28 @@ async fn verify_email(verification: EmailVerification<User>) -> laravel::Result<
     Ok(Redirect::intended(dashboard, ()))
 }
 
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct ConfirmPassword {
+    #[validate(required)]
+    password: Password,
+}
+
+#[auth::page(confirm_password)]
+async fn show_confirm_password() -> &'static str {
+    "Confirm your password"
+}
+
+async fn confirm_password(auth: Auth<User>, Valid(form): Valid<ConfirmPassword>) -> laravel::Result<Redirect> {
+    auth.confirm_password(&form.password).await?;
+
+    Ok(Redirect::intended(dashboard, ()))
+}
+
+async fn security(user: Authenticated<User>) -> String {
+    format!("Security for {}", user.email)
+}
+
 async fn me(user: Authenticated<User>) -> String {
     format!("Hello, {}", user.email)
 }
@@ -489,6 +511,14 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     route.post("/verify-email", resend_verification);
                 });
                 route.get("/verify-email/{id}/{hash}", verify_email);
+                route.middleware(Authenticate).group(|route| {
+                    route.get("/confirm-password", show_confirm_password);
+                    route.post("/confirm-password", confirm_password);
+                    route.get("/security", security).middleware(RequirePassword::default());
+                    route
+                        .delete("/account", security)
+                        .middleware(RequirePassword::within(15.minutes()));
+                });
                 route.get("/whoami", whoami);
                 route.get("/logged-in", logged_in);
                 route.get("/greeting", greeting);
@@ -2668,6 +2698,106 @@ async fn serving_problems(app: Application) -> String {
 }
 
 #[tokio::test]
+async fn users_confirm_their_password_and_arrive_at_the_page_they_wanted() {
+    let (app, _) = with_taylor().await;
+    app.freeze_time();
+
+    app.get("/security").await.assert_redirect_to("http://localhost/login");
+
+    let session = log_in(&app, "secret-password", false).await;
+    app.get("/security?tab=sessions")
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+    app.get("/security")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .await
+        .assert_status(423)
+        .assert_see("Password confirmation required.");
+
+    app.post("/confirm-password")
+        .with_cookies_from(&session)
+        .from("/confirm-password")
+        .form(json!({ "password": "wrong-password" }))
+        .await
+        .assert_redirect_to("http://localhost/confirm-password")
+        .assert_invalid_messages(&[("password", "The provided password is incorrect.")]);
+    let mut visit = app
+        .post("/confirm-password")
+        .with_cookies_from(&session)
+        .form(json!({ "password": "secret-password" }))
+        .await;
+    visit.assert_redirect_to("http://localhost/security?tab=sessions");
+
+    // Each visit keeps the two-hour session alive, and the confirmation lasts three hours.
+    for minutes in [100, 79] {
+        app.travel(minutes.minutes());
+        visit = app.get("/security").with_cookies_from(&visit).await;
+        visit.assert_ok().assert_see("Security for taylor@example.com");
+    }
+    app.travel(1.minutes());
+    app.get("/security")
+        .with_cookies_from(&visit)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+}
+
+#[tokio::test]
+async fn password_confirmations_last_as_long_as_the_route_allows_and_end_at_the_next_login() {
+    let (app, _) = with_taylor().await;
+    app.freeze_time();
+    let session = log_in(&app, "secret-password", false).await;
+    app.post("/confirm-password")
+        .with_cookies_from(&session)
+        .form(json!({ "password": "secret-password" }))
+        .await
+        .assert_redirect();
+
+    app.travel(14.minutes());
+    app.delete("/account")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .await
+        .assert_ok();
+    app.travel(1.minutes());
+    app.delete("/account")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .await
+        .assert_status(423);
+    app.get("/security").with_cookies_from(&session).await.assert_ok();
+
+    let again = app
+        .post("/login")
+        .with_cookies_from(&session)
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .await;
+    again.assert_authenticated();
+    app.get("/security")
+        .with_cookies_from(&again)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+}
+
+#[tokio::test]
+async fn test_requests_can_skip_the_password_confirmation() {
+    let (app, users) = with_taylor().await;
+    let taylor = users.get("taylor@example.com");
+
+    app.get("/security")
+        .acting_as(&taylor)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+    app.get("/security")
+        .acting_as(&taylor)
+        .password_confirmed()
+        .await
+        .assert_ok()
+        .assert_see("Security for taylor@example.com");
+}
+
+#[tokio::test]
 async fn verification_pages_and_the_derive_need_each_other_to_serve_requests() {
     let routes = |verify_route: &'static str| {
         move |routing: &mut laravel::routing::Routing, _: &laravel::config::Config| {
@@ -2677,6 +2807,7 @@ async fn verification_pages_and_the_derive_need_each_other_to_serve_requests() {
                 route.get("/reset-password/{token}", show_reset_password);
                 route.get("/verify-email", verification_notice);
                 route.get(verify_route, verify_email);
+                route.get("/confirm-password", show_confirm_password);
             });
         }
     };
