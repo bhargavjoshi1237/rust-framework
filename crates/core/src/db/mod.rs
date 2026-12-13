@@ -2,6 +2,7 @@
 
 pub mod callbacks;
 pub mod defaults;
+pub mod recording;
 pub mod routing;
 pub mod sql;
 

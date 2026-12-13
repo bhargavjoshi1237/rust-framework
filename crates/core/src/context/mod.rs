@@ -212,6 +212,8 @@ pub struct RequestState {
     /// Whether the request has the `X-Inertia` header.
     inertia_visit: bool,
     reports: Option<RecordReports>,
+    #[cfg(feature = "database")]
+    queries: Option<crate::db::recording::RecordQueries>,
     cold: OnceLock<Box<ColdRequestState>>,
 }
 
@@ -272,6 +274,11 @@ impl RequestState {
                 .map(str::to_owned),
             inertia_visit: headers.contains_key(X_INERTIA),
             reports: request.extensions().get::<RecordReports>().cloned(),
+            #[cfg(feature = "database")]
+            queries: request
+                .extensions()
+                .get::<crate::db::recording::RecordQueries>()
+                .cloned(),
             cold: OnceLock::new(),
         }
     }
@@ -689,6 +696,10 @@ pub trait Internals: Sized {
     /// The context's read and write routing for the database connection `id`.
     #[cfg(feature = "database")]
     fn database_routing(&self, id: u64) -> Arc<crate::db::routing::RoutingState>;
+
+    /// Records a query that ran, for the request's test response.
+    #[cfg(feature = "database")]
+    fn record_query(&self, sql: &str, location: &'static Location<'static>);
 }
 
 impl Internals for Context {
@@ -843,6 +854,21 @@ impl Internals for Context {
     #[cfg(feature = "database")]
     fn database_routing(&self, id: u64) -> Arc<crate::db::routing::RoutingState> {
         self.state.cold().database_routing.get(id)
+    }
+
+    #[cfg(feature = "database")]
+    fn record_query(&self, sql: &str, location: &'static Location<'static>) {
+        if let Some(crate::db::recording::RecordQueries(queries)) =
+            self.state.request.as_ref().and_then(|request| request.queries.as_ref())
+        {
+            queries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(crate::db::recording::RecordedQuery {
+                    sql: sql.to_owned(),
+                    location,
+                });
+        }
     }
 }
 

@@ -90,6 +90,8 @@ pub struct TestResponse {
     pub(super) asserted_failed_body: AtomicBool,
     pub(super) handled: Option<Handled>,
     pub(super) reports: Vec<Arc<Error>>,
+    #[cfg(feature = "database")]
+    pub(super) queries: Vec<laravel_core::db::recording::RecordedQuery>,
     pub(super) view: Option<RenderedView>,
     pub(super) session: Option<Map<String, Value>>,
     pub(super) earlier_cookies: Vec<cookie::Cookie<'static>>,
@@ -2039,6 +2041,50 @@ impl TestResponse {
             "expected nothing to be reported\n\n{}",
             self.summary()
         );
+        self
+    }
+
+    /// Assert that the request ran exactly `expected` database queries, such as to check that a
+    /// page loads its relationships eagerly instead of once for each row.
+    ///
+    /// The count includes every query that [`db::listen`](crate::db::listen) sees while the
+    /// application handles the request, such as the statements that begin and commit a
+    /// transaction. Queries that the test runs itself don't count.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/posts").await.assert_ok().assert_query_count(2);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, listing each query with where the application built it.
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn assert_query_count(&self, expected: usize) -> &Self {
+        let actual = self.queries.len();
+        if actual != expected {
+            // Group repeats of the same query from the same place, which is what an N+1 looks like.
+            let mut queries: Vec<(&str, &Location<'static>, usize)> = Vec::new();
+            for query in &self.queries {
+                match queries
+                    .iter_mut()
+                    .find(|(sql, location, _)| *sql == query.sql && *location == query.location)
+                {
+                    Some((_, _, count)) => *count += 1,
+                    None => queries.push((&query.sql, query.location, 1)),
+                }
+            }
+
+            let noun = if expected == 1 { "query" } else { "queries" };
+            let mut message = format!("expected {expected} database {noun}, got {actual}\n");
+            for (sql, location, count) in queries {
+                let _ = write!(message, "\n  {count}× {sql} ({location})");
+            }
+            panic!("{message}\n\n{}", self.summary());
+        }
         self
     }
 

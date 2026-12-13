@@ -3,7 +3,7 @@ use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Driver};
 use laravel::model::model;
-use laravel::testing::{DatabaseAssertion, InteractsWithDatabase};
+use laravel::testing::{DatabaseAssertion, InteractsWithDatabase, MakesHttpRequests};
 use serde_json::json;
 
 use crate::support::{self, awaited_failure};
@@ -285,6 +285,56 @@ async fn awaited_failures_name_the_line_that_made_the_assertion(app: Application
     let assertion = app.assert_database_count("laravel_locations", 0);
     let message = awaited_failure(assertion.connection("undefined")).await;
     assert!(message.contains(&at(line)), "{message}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn responses_count_the_queries_their_request_ran() -> laravel::Result<()> {
+    let line = line!() + 12;
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.add_connection("primary", memory());
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/users", || async {
+                    let connection = db::default_connection()?;
+                    for id in 1..=3_i64 {
+                        connection.query("SELECT ? AS id").bind(id).select_one().await?;
+                    }
+                    connection.query("SELECT 1").select_one().await?;
+                    Ok::<_, laravel::Error>("users")
+                });
+                route.get("/home", || async { "home" });
+            });
+        })
+        .create();
+    app.scope(async || db::default_connection()?.query("SELECT 2").statement().await)
+        .await?;
+
+    let response = app.get("/users").await;
+    response.assert_query_count(4);
+    app.get("/home").await.assert_query_count(0);
+
+    let message = support::failure(|| {
+        response.assert_query_count(1);
+    });
+    let at = |line: u32| format!("({}:{line}:", file!());
+    assert!(
+        message.starts_with("expected 1 database query, got 4\n\n  3× SELECT ? AS id ("),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("3× SELECT ? AS id {}", at(line))),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("\n  1× SELECT 1 {}", at(line + 2))),
+        "{message}"
+    );
 
     Ok(())
 }

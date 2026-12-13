@@ -4,6 +4,7 @@ use std::panic::Location;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::Result;
+use crate::context::{Context, Internals as _};
 use crate::error::ErrorInternals as _;
 use crate::time::ExactDuration;
 
@@ -182,6 +183,7 @@ impl Entry {
         for listener in self.hooks(|hooks| &hooks.listeners) {
             listener(info);
         }
+        Context::with_current(|context| context.record_query(&info.sql, info.location));
     }
 
     fn hooks<T: Clone>(&self, select: impl Fn(&Hooks) -> &Vec<T>) -> Vec<T> {

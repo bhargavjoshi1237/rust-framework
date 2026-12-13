@@ -870,6 +870,14 @@ async fn cancelling_an_import_fails_it(app: Application) {
 
 To read a connection other than the default, name it with `connection`: `app.assert_database_count("audits", 1).connection("reporting").await`.
 
+To check how many queries a request ran, such as to make sure a page [eager loads](model-relationships.md#eager-loading) its relationships instead of querying once for each row, use `assert_query_count` on the response:
+
+```rust
+app.get("/posts").await.assert_ok().assert_query_count(2);
+```
+
+The count includes every query that [`db::listen`](database.md#query-diagnostics) sees while the request runs, such as the statements that begin and commit a transaction, but not the queries your test runs itself. When the count is off, the failure lists each query with the line of your application that built it.
+
 You can also query models directly inside a test and check their fields with standard assertions like `assert_eq!` and `assert!`, which is often cleaner when verifying enums, dates, or computed values:
 
 ```rust

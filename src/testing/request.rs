@@ -626,6 +626,10 @@ impl TestRequest {
             .insert(axum::extract::ConnectInfo(SocketAddr::new(self.ip, 0)));
         let reports = RecordReports::default();
         request.extensions_mut().insert(reports.clone());
+        #[cfg(feature = "database")]
+        let queries = laravel_core::db::recording::RecordQueries::default();
+        #[cfg(feature = "database")]
+        request.extensions_mut().insert(queries.clone());
         let root = RecordRoot::default();
         request.extensions_mut().insert(root.clone());
 
@@ -662,6 +666,8 @@ impl TestRequest {
             handled: parts.extensions.get::<Handled>().cloned(),
             // Read reports after reading the body because streaming may report errors...
             reports: std::mem::take(&mut *reports.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
+            #[cfg(feature = "database")]
+            queries: std::mem::take(&mut *queries.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
             view: parts.extensions.get::<RenderedView>().cloned(),
             session,
             status: parts.status,
